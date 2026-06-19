@@ -2,26 +2,6 @@ import React, { useState, useEffect, useMemo } from "react";
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
 import { Plus, Trash2, TrendingUp, Wallet, AlertTriangle, Check, RotateCcw, CalendarClock } from "lucide-react";
 
-// Хранилище на основе localStorage (работает в любом браузере)
-const store = {
-  async get(key) {
-    const v = localStorage.getItem("fa:" + key);
-    return v === null ? null : { value: v };
-  },
-  async set(key, value) {
-    localStorage.setItem("fa:" + key, value);
-    return { value };
-  },
-  async list(prefix) {
-    const keys = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && k.startsWith("fa:" + prefix)) keys.push(k.slice(3));
-    }
-    return { keys };
-  },
-};
-
 // Фиксированные обязательные платежи (галочки)
 const FIXED = [
   { id: "loan_halyk", label: "Кредит Halyk", amount: 165000, color: "#3b6ea5" },
@@ -92,6 +72,7 @@ export default function FinanceAnalyst() {
   const [savingsTotal, setSavingsTotal] = useState(0); // накоплено на депозите Отбасы
   const [selfTotal, setSelfTotal] = useState(0);        // накоплено "себе"
   const [trends, setTrends] = useState({}); // { catId: [{ period, total }] } по месяцам
+  const [archive, setArchive] = useState([]); // сводки по прошедшим месяцам
 
   // Категории, по которым ведём динамику от месяца к месяцу
   const TRACKED = [
@@ -105,36 +86,48 @@ export default function FinanceAnalyst() {
   // Подсчёт накоплений на депозит и динамики трекинговых категорий по всем периодам
   const recalcSavings = async () => {
     try {
-      const list = await store.list("period:");
+      const list = await window.storage.list("period:");
       const keys = ((list && list.keys) || []).slice().sort();
       let sum = 0;
       let self = 0;
       const trackIds = ["cigarettes", "delivery", "coffee"];
+      const freeCats = ["coffee", "cigarettes", "delivery", "entertainment", "cafe", "gameclub", "lunch_work", "shopping", "transport", "other"];
       const series = Object.fromEntries(trackIds.map((id) => [id, []]));
+      const arch = [];
       for (const k of keys) {
         try {
-          const r = await store.get(k);
+          const r = await window.storage.get(k);
           if (!r) continue;
           const d = JSON.parse(r.value);
-          if (d.paid && d.paid["deposit_otbasy"]) {
-            const amt = (d.overrides && d.overrides["deposit_otbasy"] != null)
-              ? d.overrides["deposit_otbasy"] : 50000;
-            sum += amt;
-          }
-          if (d.paid && d.paid["save_self"]) {
-            const amt = (d.overrides && d.overrides["save_self"] != null)
-              ? d.overrides["save_self"] : 50000;
-            self += amt;
-          }
+          const ovr = d.overrides || {};
+          const pd = d.paid || {};
+          const amtOf = (f) => (ovr[f.id] != null ? ovr[f.id] : f.amount);
+          if (pd["deposit_otbasy"]) sum += (ovr["deposit_otbasy"] != null ? ovr["deposit_otbasy"] : 50000);
+          if (pd["save_self"]) self += (ovr["save_self"] != null ? ovr["save_self"] : 50000);
+
           const pk = k.replace("period:", "");
           const byCat = {};
           (d.extras || []).forEach((e) => { byCat[e.category] = (byCat[e.category] || 0) + e.amount; });
           trackIds.forEach((id) => series[id].push({ period: pk, total: byCat[id] || 0 }));
+
+          // Сводка месяца
+          const incomeExtra = (d.incomes || []).reduce((a, b) => a + b.amount, 0);
+          const incomeTotal = INCOME + incomeExtra;
+          const paidFixed = FIXED.filter((f) => pd[f.id]).reduce((a, f) => a + amtOf(f), 0);
+          const extrasSum = (d.extras || []).reduce((a, e) => a + e.amount, 0);
+          const freeSum = (d.extras || []).filter((e) => freeCats.includes(e.category)).reduce((a, e) => a + e.amount, 0);
+          const savedDep = pd["deposit_otbasy"] ? (ovr["deposit_otbasy"] != null ? ovr["deposit_otbasy"] : 50000) : 0;
+          const savedSelf = pd["save_self"] ? (ovr["save_self"] != null ? ovr["save_self"] : 50000) : 0;
+          arch.push({
+            period: pk, incomeTotal, incomeExtra, paidFixed, extrasSum, freeSum,
+            savedDep, savedSelf, balance: incomeTotal - paidFixed - extrasSum,
+          });
         } catch (_) {}
       }
       setSavingsTotal(sum);
       setSelfTotal(self);
       setTrends(series);
+      setArchive(arch.reverse()); // новые сверху
     } catch (_) {}
   };
 
@@ -143,7 +136,7 @@ export default function FinanceAnalyst() {
     (async () => {
       setLoaded(false);
       try {
-        const r = await store.get(storageKey);
+        const r = await window.storage.get(storageKey);
         if (r) {
           const data = JSON.parse(r.value);
           setPaid(data.paid || {});
@@ -173,7 +166,7 @@ export default function FinanceAnalyst() {
   // Сохранение
   useEffect(() => {
     if (!loaded) return;
-    store.set(storageKey, JSON.stringify({ paid, overrides, extras, incomes }))
+    window.storage.set(storageKey, JSON.stringify({ paid, overrides, extras, incomes }))
       .then(() => recalcSavings())
       .catch(() => {});
   }, [paid, overrides, extras, incomes, loaded, storageKey]);
@@ -622,10 +615,50 @@ export default function FinanceAnalyst() {
           )}
         </section>
 
+        {/* Архив месяцев — отчёты */}
+        {archive.length > 0 && (
+          <section style={S.panel}>
+            <span style={S.panelTitle}>Архив месяцев — отчёты</span>
+            <div style={{ marginTop: 12 }}>
+              {archive.map((m) => (
+                <details key={m.period} style={S.report}>
+                  <summary style={S.reportHead}>
+                    <span style={S.reportMonth}>{periodLabel(m.period)}</span>
+                    <span style={{ ...S.reportBalance, color: m.balance > 0 ? "#2f7d4f" : m.balance < 0 ? "#c0392b" : "#6b7280" }}>
+                      {m.balance > 0 ? "осталось " : m.balance < 0 ? "перерасход " : "в ноль "}
+                      {fmt(Math.abs(m.balance))}
+                    </span>
+                  </summary>
+                  <div style={S.reportBody}>
+                    <ReportLine label="Доход" value={fmt(m.incomeTotal)} note={m.incomeExtra > 0 ? `вкл. доп. +${fmt(m.incomeExtra)}` : ""} />
+                    <ReportLine label="Обязательные платежи" value={"−" + fmt(m.paidFixed)} />
+                    <ReportLine label="Прочие траты" value={"−" + fmt(m.extrasSum)} />
+                    <ReportLine label="из них свободные" value={fmt(m.freeSum)} sub />
+                    <ReportLine label="Отложено на депозит" value={fmt(m.savedDep)} good />
+                    <ReportLine label="Отложено себе" value={fmt(m.savedSelf)} good />
+                  </div>
+                </details>
+              ))}
+            </div>
+            <div style={S.savingsHint}>
+              Раскрой месяц, чтобы увидеть полный отчёт. Загляни сюда 9–10 числа — это твой отчёт перед собой за прошедший месяц.
+            </div>
+          </section>
+        )}
+
         <footer style={S.footer}>
           Остаток после всех платежей, накоплений и трат: <b style={{ color: plannedRemaining < 0 ? "#c0392b" : "#1f2937" }}>{fmt(plannedRemaining)}</b>. Цель — чтобы накопления росли, а свободные траты держались в лимите. Данные сохраняются автоматически.
         </footer>
       </div>
+    </div>
+  );
+}
+
+function ReportLine({ label, value, note, sub, good }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: sub ? "3px 0 3px 16px" : "5px 0", fontFamily: "system-ui, sans-serif", fontSize: sub ? 12 : 14, color: sub ? "#9ca3af" : "#374151" }}>
+      <span>{label}{note ? <span style={{ color: "#9ca3af", fontSize: 12 }}> · {note}</span> : null}</span>
+      <b style={{ color: good ? "#2f7d4f" : sub ? "#9ca3af" : "#1f2937", fontWeight: sub ? 500 : 700 }}>{value}</b>
     </div>
   );
 }
@@ -663,6 +696,11 @@ const S = {
   cardValue: { fontSize: 22, fontWeight: 700 },
   panel: { background: "#fff", border: "1px solid #e5e7eb", borderRadius: 6, padding: 18, marginBottom: 16 },
   savingsGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 16, marginBottom: 16 },
+  report: { border: "1px solid #e5e7eb", borderRadius: 6, marginBottom: 8, overflow: "hidden" },
+  reportHead: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 14px", cursor: "pointer", background: "#fafbfc", fontFamily: "system-ui, sans-serif", listStyle: "none" },
+  reportMonth: { fontSize: 14, fontWeight: 600, color: "#1f2937", textTransform: "capitalize" },
+  reportBalance: { fontSize: 14, fontWeight: 700 },
+  reportBody: { padding: "8px 14px 14px", borderTop: "1px solid #f3f4f6" },
   savingsPanel: { background: "#f1f8f3", border: "1px solid #cde6d4", borderRadius: 6, padding: 18, marginBottom: 16 },
   savingsValue: { fontFamily: "'Georgia', serif", fontSize: 32, fontWeight: 700, color: "#2f7d4f", marginTop: 10 },
   savingsHint: { fontFamily: "system-ui, sans-serif", fontSize: 12, color: "#5a7a64", marginTop: 4 },
