@@ -27,6 +27,7 @@ const FIXED = [
   { id: "loan_halyk", label: "Кредит Halyk", amount: 165000, color: "#3b6ea5" },
   { id: "loan_kaspi", label: "Кредит Kaspi", amount: 50000, color: "#5d5b8c" },
   { id: "deposit_otbasy", label: "Депозит Отбасы", amount: 50000, color: "#2f7d4f", saving: true },
+  { id: "save_self", label: "Накопить себе", amount: 50000, color: "#1f6f5c", saving: true },
   { id: "utilities", label: "Коммуналка", amount: 20000, color: "#4f8a8b" },
   { id: "food", label: "Продукты", amount: 35000, color: "#7a8450" },
 ];
@@ -36,8 +37,11 @@ const EXTRA_CATS = [
   { id: "food_daily", label: "Продукты по мелочи", color: "#8a9a4e" },
   { id: "lunch_work", label: "Обед на работе", color: "#c08a3e" },
   { id: "coffee", label: "Кофе/завтрак", color: "#9c6b42" },
-  { id: "delivery", label: "Доставка еды", color: "#c0723e" },
   { id: "cigarettes", label: "Сигареты", color: "#8a6d5a" },
+  { id: "delivery", label: "Доставка еды", color: "#c0723e" },
+  { id: "entertainment", label: "Развлечения", color: "#7b5ea5" },
+  { id: "cafe", label: "Кафе", color: "#c0567b" },
+  { id: "gameclub", label: "Компьютерный клуб", color: "#5a6dc0" },
   { id: "transport", label: "Транспорт", color: "#b08442" },
   { id: "shopping", label: "Покупки", color: "#a05c7b" },
   { id: "other", label: "Прочее", color: "#6b7280" },
@@ -45,6 +49,20 @@ const EXTRA_CATS = [
 
 const INCOME = 540000;
 const PAYDAY = 10; // число месяца обновления дохода
+
+// Мотивационные цитаты про деньги (народная мудрость и классики)
+const QUOTES = [
+  { t: "Богат не тот, кто много зарабатывает, а тот, кто умеет сохранять.", a: "народная мудрость" },
+  { t: "Сначала заплати себе.", a: "правило накоплений" },
+  { t: "Копейка рубль бережёт.", a: "пословица" },
+  { t: "Не та потеря велика, что в кошельке, а та, что в привычке.", a: "народная мудрость" },
+  { t: "Кто бережёт малое, тот достоин большого.", a: "пословица" },
+  { t: "Деньги любят счёт.", a: "пословица" },
+  { t: "Маленькие траты топят большой корабль.", a: "Бенджамин Франклин" },
+  { t: "Бережливость — это уже доход.", a: "Цицерон" },
+  { t: "Богатство состоит не в обладании, а в умении управлять.", a: "народная мудрость" },
+  { t: "Каждый отложенный сегодня тенге — это свобода завтра.", a: "правило накоплений" },
+];
 
 const ALL_COLORS = Object.fromEntries([...FIXED, ...EXTRA_CATS].map((c) => [c.id, c.color]));
 const fmt = (n) => new Intl.NumberFormat("ru-RU").format(Math.round(n)) + " ₸";
@@ -67,10 +85,14 @@ export default function FinanceAnalyst() {
   const [paid, setPaid] = useState({});      // { id: true } — отмеченные фиксированные платежи
   const [overrides, setOverrides] = useState({}); // { id: amount } — изменённые суммы фикс. платежей
   const [extras, setExtras] = useState([]);   // произвольные траты
+  const [incomes, setIncomes] = useState([]); // дополнительные доходы
   const [loaded, setLoaded] = useState(false);
   const [form, setForm] = useState({ amount: "", category: "food_daily", note: "" });
-  const [savingsTotal, setSavingsTotal] = useState(0); // всего накоплено на депозите за все периоды
+  const [incForm, setIncForm] = useState({ amount: "", note: "" });
+  const [savingsTotal, setSavingsTotal] = useState(0); // накоплено на депозите Отбасы
+  const [selfTotal, setSelfTotal] = useState(0);        // накоплено "себе"
   const [trends, setTrends] = useState({}); // { catId: [{ period, total }] } по месяцам
+  const [archive, setArchive] = useState([]); // сводки по прошедшим месяцам
 
   // Категории, по которым ведём динамику от месяца к месяцу
   const TRACKED = [
@@ -87,26 +109,45 @@ export default function FinanceAnalyst() {
       const list = await store.list("period:");
       const keys = ((list && list.keys) || []).slice().sort();
       let sum = 0;
+      let self = 0;
       const trackIds = ["cigarettes", "delivery", "coffee"];
+      const freeCats = ["coffee", "cigarettes", "delivery", "entertainment", "cafe", "gameclub", "lunch_work", "shopping", "transport", "other"];
       const series = Object.fromEntries(trackIds.map((id) => [id, []]));
+      const arch = [];
       for (const k of keys) {
         try {
           const r = await store.get(k);
           if (!r) continue;
           const d = JSON.parse(r.value);
-          if (d.paid && d.paid["deposit_otbasy"]) {
-            const amt = (d.overrides && d.overrides["deposit_otbasy"] != null)
-              ? d.overrides["deposit_otbasy"] : 50000;
-            sum += amt;
-          }
+          const ovr = d.overrides || {};
+          const pd = d.paid || {};
+          const amtOf = (f) => (ovr[f.id] != null ? ovr[f.id] : f.amount);
+          if (pd["deposit_otbasy"]) sum += (ovr["deposit_otbasy"] != null ? ovr["deposit_otbasy"] : 50000);
+          if (pd["save_self"]) self += (ovr["save_self"] != null ? ovr["save_self"] : 50000);
+
           const pk = k.replace("period:", "");
           const byCat = {};
           (d.extras || []).forEach((e) => { byCat[e.category] = (byCat[e.category] || 0) + e.amount; });
           trackIds.forEach((id) => series[id].push({ period: pk, total: byCat[id] || 0 }));
+
+          // Сводка месяца
+          const incomeExtra = (d.incomes || []).reduce((a, b) => a + b.amount, 0);
+          const incomeTotal = INCOME + incomeExtra;
+          const paidFixed = FIXED.filter((f) => pd[f.id]).reduce((a, f) => a + amtOf(f), 0);
+          const extrasSum = (d.extras || []).reduce((a, e) => a + e.amount, 0);
+          const freeSum = (d.extras || []).filter((e) => freeCats.includes(e.category)).reduce((a, e) => a + e.amount, 0);
+          const savedDep = pd["deposit_otbasy"] ? (ovr["deposit_otbasy"] != null ? ovr["deposit_otbasy"] : 50000) : 0;
+          const savedSelf = pd["save_self"] ? (ovr["save_self"] != null ? ovr["save_self"] : 50000) : 0;
+          arch.push({
+            period: pk, incomeTotal, incomeExtra, paidFixed, extrasSum, freeSum,
+            savedDep, savedSelf, balance: incomeTotal - paidFixed - extrasSum,
+          });
         } catch (_) {}
       }
       setSavingsTotal(sum);
+      setSelfTotal(self);
       setTrends(series);
+      setArchive(arch.reverse()); // новые сверху
     } catch (_) {}
   };
 
@@ -121,11 +162,12 @@ export default function FinanceAnalyst() {
           setPaid(data.paid || {});
           setOverrides(data.overrides || {});
           setExtras(data.extras || []);
+          setIncomes(data.incomes || []);
         } else {
-          setPaid({}); setOverrides({}); setExtras([]);
+          setPaid({}); setOverrides({}); setExtras([]); setIncomes([]);
         }
       } catch (_) {
-        setPaid({}); setOverrides({}); setExtras([]);
+        setPaid({}); setOverrides({}); setExtras([]); setIncomes([]);
       }
       setLoaded(true);
       recalcSavings();
@@ -144,10 +186,10 @@ export default function FinanceAnalyst() {
   // Сохранение
   useEffect(() => {
     if (!loaded) return;
-    store.set(storageKey, JSON.stringify({ paid, overrides, extras }))
+    store.set(storageKey, JSON.stringify({ paid, overrides, extras, incomes }))
       .then(() => recalcSavings())
       .catch(() => {});
-  }, [paid, overrides, extras, loaded, storageKey]);
+  }, [paid, overrides, extras, incomes, loaded, storageKey]);
 
   const togglePaid = (id) => setPaid((p) => ({ ...p, [id]: !p[id] }));
   const amountOf = (f) => (overrides[f.id] != null ? overrides[f.id] : f.amount);
@@ -212,9 +254,20 @@ export default function FinanceAnalyst() {
   };
   const removeExtra = (id) => setExtras((prev) => prev.filter((x) => x.id !== id));
 
+  const addIncome = () => {
+    const amount = parseFloat(incForm.amount);
+    if (!amount || amount <= 0) return;
+    setIncomes((prev) => [
+      { id: Date.now(), amount, note: incForm.note.trim(), date: new Date().toISOString() },
+      ...prev,
+    ]);
+    setIncForm({ amount: "", note: "" });
+  };
+  const removeIncome = (id) => setIncomes((prev) => prev.filter((x) => x.id !== id));
+
   const resetPeriod = () => {
-    if (!window.confirm("Сбросить отметки об оплате и доп. траты за этот период?")) return;
-    setPaid({}); setExtras([]); setOverrides({});
+    if (!window.confirm("Сбросить отметки об оплате, траты и доходы за этот период?")) return;
+    setPaid({}); setExtras([]); setOverrides({}); setIncomes([]);
   };
 
   // Расчёты
@@ -224,21 +277,34 @@ export default function FinanceAnalyst() {
   );
   const fixedPlannedTotal = useMemo(() => FIXED.reduce((s, f) => s + amountOf(f), 0), [overrides]);
   const extrasTotal = useMemo(() => extras.reduce((s, e) => s + e.amount, 0), [extras]);
+  const incomesTotal = useMemo(() => incomes.reduce((s, e) => s + e.amount, 0), [incomes]);
   const foodExtraTotal = useMemo(() => {
     const foodCats = ["food_daily", "lunch_work", "coffee", "delivery"];
     return extras.filter((e) => foodCats.includes(e.category)).reduce((s, e) => s + e.amount, 0);
   }, [extras]);
+
+  const totalIncome = INCOME + incomesTotal; // доход с учётом подработки
   const spent = fixedPaidTotal + extrasTotal;
-  const remaining = INCOME - spent;
-  const plannedRemaining = INCOME - fixedPlannedTotal - extrasTotal;
-  const pct = Math.min((spent / INCOME) * 100, 100);
-  const over = spent > INCOME;
+  const remaining = totalIncome - spent;
+  const plannedRemaining = totalIncome - fixedPlannedTotal - extrasTotal;
+  const pct = Math.min((spent / totalIncome) * 100, 100);
+  const over = spent > totalIncome;
+
+  // Лимит свободных трат: доход минус все обязательные платежи (включая накопления)
+  const freeLimit = totalIncome - fixedPlannedTotal;
+  const freeSpentCats = ["coffee", "cigarettes", "delivery", "entertainment", "cafe", "gameclub", "lunch_work", "shopping", "transport", "other"];
+  const freeSpent = useMemo(
+    () => extras.filter((e) => freeSpentCats.includes(e.category)).reduce((s, e) => s + e.amount, 0),
+    [extras]
+  );
+  const freeLeft = freeLimit - freeSpent;
+  const freePct = freeLimit > 0 ? Math.min((freeSpent / freeLimit) * 100, 100) : 0;
 
   const loanTotal = useMemo(
     () => FIXED.filter((f) => f.id.startsWith("loan_")).reduce((s, f) => s + amountOf(f), 0),
     [overrides]
   );
-  const dti = (loanTotal / INCOME) * 100;
+  const dti = (loanTotal / totalIncome) * 100;
 
   const allPaid = FIXED.every((f) => paid[f.id]);
   const paidCount = FIXED.filter((f) => paid[f.id]).length;
@@ -253,6 +319,13 @@ export default function FinanceAnalyst() {
 
   const labelOf = (id) => [...FIXED, ...EXTRA_CATS].find((c) => c.id === id)?.label || id;
 
+  // Цитата дня — стабильна в течение суток, меняется каждый день
+  const quote = useMemo(() => {
+    const now = new Date();
+    const dayNum = Math.floor((now - new Date(now.getFullYear(), 0, 0)) / 86400000);
+    return QUOTES[dayNum % QUOTES.length];
+  }, []);
+
   return (
     <div style={S.page}>
       <div style={S.container}>
@@ -263,6 +336,15 @@ export default function FinanceAnalyst() {
           </div>
           <Wallet size={28} color="#3b6ea5" strokeWidth={1.5} />
         </header>
+
+        {/* Цитата дня */}
+        <div style={S.quoteBox}>
+          <span style={S.quoteMark}>“</span>
+          <div>
+            <div style={S.quoteText}>{quote.t}</div>
+            <div style={S.quoteAuthor}>— {quote.a}</div>
+          </div>
+        </div>
 
         {/* Период */}
         <div style={S.periodBar}>
@@ -275,7 +357,7 @@ export default function FinanceAnalyst() {
 
         {/* Сводка */}
         <section style={S.cards}>
-          <Card label="Доход" value={fmt(INCOME)} accent="#3b6ea5" icon={<Wallet size={18} />} />
+          <Card label={incomesTotal > 0 ? "Доход (с доп.)" : "Доход"} value={fmt(totalIncome)} accent="#3b6ea5" icon={<Wallet size={18} />} />
           <Card label="Оплачено" value={fmt(spent)} accent="#a05c7b" icon={<Check size={18} />} />
           <Card
             label={over ? "Превышение" : "Свободно"}
@@ -372,17 +454,47 @@ export default function FinanceAnalyst() {
           </section>
         )}
 
-        {/* Накопления */}
-        <section style={S.savingsPanel}>
+        {/* Накопления — две копилки */}
+        <section style={S.savingsGrid}>
+          <div style={S.savingsPanel}>
+            <div style={S.panelHead}>
+              <span style={{ ...S.panelTitle, color: "#1f4d33" }}>Депозит Отбасы</span>
+              <span style={{ ...S.badge, background: "#d9ecdf", color: "#2f7d4f" }}>
+                {paid["deposit_otbasy"] ? "Внесено" : "Не внесено"}
+              </span>
+            </div>
+            <div style={S.savingsValue}>{fmt(savingsTotal)}</div>
+            <div style={S.savingsHint}>Накоплено за всё время</div>
+          </div>
+          <div style={{ ...S.savingsPanel, background: "#eef6f3", borderColor: "#c4e2d8" }}>
+            <div style={S.panelHead}>
+              <span style={{ ...S.panelTitle, color: "#11543f" }}>Накоплено себе</span>
+              <span style={{ ...S.badge, background: "#d2ece2", color: "#1f6f5c" }}>
+                {paid["save_self"] ? "Отложено" : "Не отложено"}
+              </span>
+            </div>
+            <div style={{ ...S.savingsValue, color: "#1f6f5c" }}>{fmt(selfTotal)}</div>
+            <div style={S.savingsHint}>«Сначала заплати себе» · отдельный счёт</div>
+          </div>
+        </section>
+
+        {/* Лимит свободных трат */}
+        <section style={{ ...S.panel, background: freeLeft < 0 ? "#fdeeee" : "#fff", borderColor: freeLeft < 0 ? "#e8c3c3" : "#e5e7eb" }}>
           <div style={S.panelHead}>
-            <span style={{ ...S.panelTitle, color: "#1f4d33" }}>Накопления на депозите Отбасы</span>
-            <span style={{ ...S.badge, background: "#d9ecdf", color: "#2f7d4f" }}>
-              {paid["deposit_otbasy"] ? "В этом месяце внесено" : "В этом месяце не внесено"}
+            <span style={S.panelTitle}>Свободные траты в этом месяце</span>
+            <span style={{ ...S.badge, background: freeLeft < 0 ? "#f5d6d6" : "#eef3f8", color: freeLeft < 0 ? "#c0392b" : "#3b6ea5" }}>
+              {freeLeft < 0 ? `Перерасход ${fmt(-freeLeft)}` : `Осталось ${fmt(freeLeft)}`}
             </span>
           </div>
-          <div style={S.savingsValue}>{fmt(savingsTotal)}</div>
+          <div style={{ ...S.barTrack, marginTop: 14 }}>
+            <div style={{ ...S.barFill, width: freePct + "%", background: freeLeft < 0 ? "#c0392b" : freePct > 80 ? "#b08442" : "#3b6ea5" }} />
+          </div>
+          <div style={S.barMeta}>
+            <span>Потрачено {fmt(freeSpent)} из {fmt(freeLimit > 0 ? freeLimit : 0)}</span>
+            <span style={{ fontWeight: 600 }}>{freePct.toFixed(0)}%</span>
+          </div>
           <div style={S.savingsHint}>
-            Накоплено за всё время · по 50 000 ₸ ежемесячно при отметке депозита оплаченным
+            Это деньги на кафе, развлечения, клуб, кофе и мелочи — после всех платежей и накоплений. Совет: сними эту сумму наличными в день зарплаты и живи на них.
           </div>
         </section>
 
@@ -427,6 +539,48 @@ export default function FinanceAnalyst() {
               );
             })}
           </div>
+        </section>
+
+        {/* Доп. доход */}
+        <section style={S.panel}>
+          <span style={S.panelTitle}>Дополнительный доход</span>
+          <div style={S.form}>
+            <input
+              style={{ ...S.input, flex: "1 1 130px" }}
+              type="number"
+              placeholder="Сумма, ₸"
+              value={incForm.amount}
+              onChange={(e) => setIncForm({ ...incForm, amount: e.target.value })}
+              onKeyDown={(e) => e.key === "Enter" && addIncome()}
+            />
+            <input
+              style={{ ...S.input, flex: "2 1 200px" }}
+              placeholder="Откуда (подработка, премия, возврат…)"
+              value={incForm.note}
+              onChange={(e) => setIncForm({ ...incForm, note: e.target.value })}
+              onKeyDown={(e) => e.key === "Enter" && addIncome()}
+            />
+            <button style={{ ...S.btnPrimary, background: "#2f7d4f" }} onClick={addIncome}><Plus size={16} /> Добавить</button>
+          </div>
+          {incomes.length > 0 && (
+            <div style={{ marginTop: 14 }}>
+              {incomes.map((e) => (
+                <div key={e.id} style={S.row}>
+                  <span style={{ ...S.dot, background: "#2f7d4f" }} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={S.rowTitle}>{e.note || "Доп. доход"}</div>
+                  </div>
+                  <div style={S.rowDate}>{new Date(e.date).toLocaleDateString("ru-RU", { day: "2-digit", month: "short" })}</div>
+                  <div style={{ ...S.rowAmount, color: "#2f7d4f" }}>+{fmt(e.amount)}</div>
+                  <button style={S.iconBtn} onClick={() => removeIncome(e.id)} aria-label="Удалить"><Trash2 size={15} /></button>
+                </div>
+              ))}
+              <div style={S.checklistFoot}>
+                <span>Доп. доход за месяц</span>
+                <b style={{ color: "#2f7d4f" }}>+{fmt(incomesTotal)}</b>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Доп. траты */}
@@ -481,10 +635,50 @@ export default function FinanceAnalyst() {
           )}
         </section>
 
+        {/* Архив месяцев — отчёты */}
+        {archive.length > 0 && (
+          <section style={S.panel}>
+            <span style={S.panelTitle}>Архив месяцев — отчёты</span>
+            <div style={{ marginTop: 12 }}>
+              {archive.map((m) => (
+                <details key={m.period} style={S.report}>
+                  <summary style={S.reportHead}>
+                    <span style={S.reportMonth}>{periodLabel(m.period)}</span>
+                    <span style={{ ...S.reportBalance, color: m.balance > 0 ? "#2f7d4f" : m.balance < 0 ? "#c0392b" : "#6b7280" }}>
+                      {m.balance > 0 ? "осталось " : m.balance < 0 ? "перерасход " : "в ноль "}
+                      {fmt(Math.abs(m.balance))}
+                    </span>
+                  </summary>
+                  <div style={S.reportBody}>
+                    <ReportLine label="Доход" value={fmt(m.incomeTotal)} note={m.incomeExtra > 0 ? `вкл. доп. +${fmt(m.incomeExtra)}` : ""} />
+                    <ReportLine label="Обязательные платежи" value={"−" + fmt(m.paidFixed)} />
+                    <ReportLine label="Прочие траты" value={"−" + fmt(m.extrasSum)} />
+                    <ReportLine label="из них свободные" value={fmt(m.freeSum)} sub />
+                    <ReportLine label="Отложено на депозит" value={fmt(m.savedDep)} good />
+                    <ReportLine label="Отложено себе" value={fmt(m.savedSelf)} good />
+                  </div>
+                </details>
+              ))}
+            </div>
+            <div style={S.savingsHint}>
+              Раскрой месяц, чтобы увидеть полный отчёт. Загляни сюда 9–10 числа — это твой отчёт перед собой за прошедший месяц.
+            </div>
+          </section>
+        )}
+
         <footer style={S.footer}>
-          Свободный остаток после всех платежей и взноса на депозит: <b style={{ color: plannedRemaining < 0 ? "#c0392b" : "#1f2937" }}>{fmt(plannedRemaining)}</b>. Данные сохраняются автоматически.
+          Остаток после всех платежей, накоплений и трат: <b style={{ color: plannedRemaining < 0 ? "#c0392b" : "#1f2937" }}>{fmt(plannedRemaining)}</b>. Цель — чтобы накопления росли, а свободные траты держались в лимите. Данные сохраняются автоматически.
         </footer>
       </div>
+    </div>
+  );
+}
+
+function ReportLine({ label, value, note, sub, good }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: sub ? "3px 0 3px 16px" : "5px 0", fontFamily: "system-ui, sans-serif", fontSize: sub ? 12 : 14, color: sub ? "#9ca3af" : "#374151" }}>
+      <span>{label}{note ? <span style={{ color: "#9ca3af", fontSize: 12 }}> · {note}</span> : null}</span>
+      <b style={{ color: good ? "#2f7d4f" : sub ? "#9ca3af" : "#1f2937", fontWeight: sub ? 500 : 700 }}>{value}</b>
     </div>
   );
 }
@@ -506,6 +700,10 @@ const S = {
   eyebrow: { fontFamily: "system-ui, sans-serif", fontSize: 11, letterSpacing: 2, textTransform: "uppercase", color: "#6b7280", marginBottom: 4 },
   title: { fontSize: 28, fontWeight: 700, color: "#1f2937", margin: 0 },
   periodBar: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", background: "#fff", border: "1px solid #e5e7eb", borderRadius: 6, padding: "10px 14px", marginBottom: 16, fontFamily: "system-ui, sans-serif", fontSize: 13, color: "#374151" },
+  quoteBox: { display: "flex", gap: 12, alignItems: "flex-start", background: "#1f2937", borderRadius: 6, padding: "16px 20px", marginBottom: 16 },
+  quoteMark: { fontFamily: "'Georgia', serif", fontSize: 40, color: "#5d8fc4", lineHeight: 1, marginTop: -4 },
+  quoteText: { fontFamily: "'Georgia', serif", fontSize: 16, color: "#f3f4f6", lineHeight: 1.4, fontStyle: "italic" },
+  quoteAuthor: { fontFamily: "system-ui, sans-serif", fontSize: 12, color: "#9ca3af", marginTop: 6 },
   periodText: { color: "#374151" },
   periodHint: { color: "#9ca3af", fontSize: 12 },
   resetBtn: { display: "flex", alignItems: "center", gap: 5, marginLeft: "auto", background: "none", border: "1px solid #d1d5db", borderRadius: 4, padding: "5px 10px", fontSize: 12, color: "#6b7280", cursor: "pointer", fontFamily: "system-ui, sans-serif" },
@@ -517,6 +715,12 @@ const S = {
   cardLabel: { fontFamily: "system-ui, sans-serif", fontSize: 12, color: "#6b7280", marginBottom: 4 },
   cardValue: { fontSize: 22, fontWeight: 700 },
   panel: { background: "#fff", border: "1px solid #e5e7eb", borderRadius: 6, padding: 18, marginBottom: 16 },
+  savingsGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 16, marginBottom: 16 },
+  report: { border: "1px solid #e5e7eb", borderRadius: 6, marginBottom: 8, overflow: "hidden" },
+  reportHead: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 14px", cursor: "pointer", background: "#fafbfc", fontFamily: "system-ui, sans-serif", listStyle: "none" },
+  reportMonth: { fontSize: 14, fontWeight: 600, color: "#1f2937", textTransform: "capitalize" },
+  reportBalance: { fontSize: 14, fontWeight: 700 },
+  reportBody: { padding: "8px 14px 14px", borderTop: "1px solid #f3f4f6" },
   savingsPanel: { background: "#f1f8f3", border: "1px solid #cde6d4", borderRadius: 6, padding: 18, marginBottom: 16 },
   savingsValue: { fontFamily: "'Georgia', serif", fontSize: 32, fontWeight: 700, color: "#2f7d4f", marginTop: 10 },
   savingsHint: { fontFamily: "system-ui, sans-serif", fontSize: 12, color: "#5a7a64", marginTop: 4 },
